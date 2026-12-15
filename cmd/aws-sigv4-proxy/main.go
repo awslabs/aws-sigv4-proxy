@@ -32,6 +32,8 @@ import (
 	"github.com/aws/aws-sdk-go/aws/endpoints"
 	"github.com/aws/aws-sdk-go/aws/session"
 	v4 "github.com/aws/aws-sdk-go/aws/signer/v4"
+	"github.com/aws/smithy-go/aws-http-auth/sigv4a"
+	httpauthv4 "github.com/aws/smithy-go/aws-http-auth/v4"
 	log "github.com/sirupsen/logrus"
 	"gopkg.in/alecthomas/kingpin.v2"
 )
@@ -54,6 +56,8 @@ var (
 	maxIdleConnsPerHost    = kingpin.Flag("transport.max-idle-conns-per-host", "Maximum idle (keep-alive) connections to keep per upstream host").Default("2").Int()
 	schemeOverride         = kingpin.Flag("upstream-url-scheme", "Protocol to proxy with").String()
 	unsignedPayload        = kingpin.Flag("unsigned-payload", "Prevent signing of the payload").Default("false").Bool()
+	signingAlgorithm       = kingpin.Flag("signing-algorithm", "Signing algorithm: sigv4 (one Region, the default) or sigv4a (every Region in --region-set). sigv4a needs --name").Default("sigv4").Enum("sigv4", "sigv4a")
+	regionSet              = kingpin.Flag("region-set", "Comma-separated Regions a SigV4A signature is valid for, e.g. us-east-1,ca-central-1, or * for all").Default("*").String()
 )
 
 type awsLoggerAdapter struct {
@@ -144,6 +148,28 @@ func main() {
 		}
 		s.UnsignedPayload = *unsignedPayload
 	})
+	var signerV4A *sigv4a.Signer
+	var regions []string
+	if *signingAlgorithm == "sigv4a" {
+		if *signingNameOverride == "" {
+			log.Fatal("--signing-algorithm sigv4a needs --name (the service to sign for)")
+		}
+		for _, r := range strings.Split(*regionSet, ",") {
+			if r = strings.TrimSpace(r); r != "" {
+				regions = append(regions, r)
+			}
+		}
+		if len(regions) == 0 {
+			log.Fatal("--region-set is empty")
+		}
+		signerV4A = sigv4a.New(func(o *httpauthv4.SignerOptions) {
+			// Send x-amz-content-sha256 (UNSIGNED-PAYLOAD with --unsigned-payload), as VPC
+			// Lattice requires.
+			o.AddPayloadHashHeader = true
+		})
+		log.WithFields(log.Fields{"region_set": regions}).Infof("Signing with SigV4A for %s", strings.Join(regions, ","))
+	}
+
 	client := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -169,6 +195,10 @@ func main() {
 				RegionOverride:          *regionOverride,
 				LogFailedRequest:        *logFailedResponse,
 				SchemeOverride:          *schemeOverride,
+				SigV4A:                  signerV4A,
+				Credentials:             credentials,
+				RegionSet:               regions,
+				UnsignedPayload:         *unsignedPayload,
 			},
 		}),
 	)

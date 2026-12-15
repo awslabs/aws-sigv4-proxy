@@ -61,6 +61,8 @@ s", "
 | `no-verify-ssl`               | Boolean  | Disable peer SSL certificate validation                    | `False` |
 | `transport.idle-conn-timeout` | Duration | Idle timeout to the upstream service                       | `40s`   |
 | `transport.max-idle-conns-per-host` | Int | Maximum idle (keep-alive) connections to keep per upstream host | `2` |
+| `signing-algorithm`           | String   | Signing algorithm: `sigv4` (one Region) or `sigv4a` (a set of Regions). `sigv4a` requires `name` | `sigv4` |
+| `region-set`                  | String   | Comma-separated Regions a SigV4A signature is valid for, e.g. `us-east-1,us-west-2`, or `*` for all. Only used with `--signing-algorithm sigv4a` | `*` |
 
 ## Examples
 
@@ -133,6 +135,18 @@ docker run --rm -ti \
   -e 'AWS_PROFILE=<SOME PROFILE>' \
   aws-sigv4-proxy -v --name execute-api --region us-east-1
 ```
+
+SigV4A (multi-Region signing)
+
+With `--signing-algorithm sigv4a` the proxy signs with [SigV4A](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv.html) (`AWS4-ECDSA-P256-SHA256`). One signature is valid in every Region of `--region-set`, so a single proxy can call a service in several Regions. For example, [Amazon VPC Lattice](https://docs.aws.amazon.com/vpc-lattice/latest/ug/sigv4-authenticated-requests.html) services in more than one Region, where SigV4 would need one proxy per Region. VPC Lattice requires an unsigned payload:
+
+```sh
+aws-sigv4-proxy --name vpc-lattice-svcs --signing-algorithm sigv4a --region-set us-east-1,us-west-2 --unsigned-payload
+
+curl -H 'host: <SERVICE DNS NAME>' http://localhost:8080/
+```
+
+`--region` is still used for the SDK session (for example the STS endpoint with `--role-arn`), but not for the SigV4A signature.
 
 OpenSearch
 

@@ -17,6 +17,7 @@ package handler
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -26,7 +27,10 @@ import (
 
 	"github.com/aws/aws-sdk-go/aws/endpoints"
 	"github.com/aws/aws-sdk-go/private/protocol/rest"
+	"github.com/aws/aws-sdk-go/aws/credentials"
 	v4 "github.com/aws/aws-sdk-go/aws/signer/v4"
+	httpauthcreds "github.com/aws/smithy-go/aws-http-auth/credentials"
+	"github.com/aws/smithy-go/aws-http-auth/sigv4a"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -48,6 +52,60 @@ type ProxyClient struct {
 	RegionOverride          string
 	LogFailedRequest        bool
 	SchemeOverride          string
+
+	// SigV4A, when set, signs every request with SigV4A (ECDSA P-256, valid for every Region
+	// in RegionSet) instead of SigV4 (valid for one Region). Credentials must be set too.
+	SigV4A          *sigv4a.Signer
+	Credentials     *credentials.Credentials
+	RegionSet       []string
+	UnsignedPayload bool
+}
+
+// signV4A signs req with SigV4A for p.RegionSet. body is the request body, already read.
+// The credentials come from the SDK provider chain on every call, so rotated task role
+// credentials are picked up; the SDK caches them until shortly before they expire.
+func (p *ProxyClient) signV4A(req *http.Request, body []byte, service *endpoints.ResolvedEndpoint) error {
+	if p.Credentials == nil {
+		return fmt.Errorf("sigv4a: no credentials configured")
+	}
+	if len(p.RegionSet) == 0 {
+		return fmt.Errorf("sigv4a: empty region set")
+	}
+
+	v, err := p.Credentials.Get()
+	if err != nil {
+		return fmt.Errorf("sigv4a: retrieving credentials: %w", err)
+	}
+	creds := httpauthcreds.Credentials{
+		AccessKeyID:     v.AccessKeyID,
+		SecretAccessKey: v.SecretAccessKey,
+		SessionToken:    v.SessionToken,
+	}
+	if exp, err := p.Credentials.ExpiresAt(); err == nil {
+		creds.Expires = exp
+	}
+
+	payloadHash := []byte("UNSIGNED-PAYLOAD")
+	if !p.UnsignedPayload {
+		sum := sha256.Sum256(body)
+		payloadHash = sum[:]
+	}
+
+	// The signer consumed nothing, but restore the body anyway so it can be sent.
+	req.Body = io.NopCloser(bytes.NewReader(body))
+
+	err = p.SigV4A.SignRequest(&sigv4a.SignRequestInput{
+		Request:     req,
+		PayloadHash: payloadHash,
+		Credentials: creds,
+		Service:     service.SigningName,
+		RegionSet:   p.RegionSet,
+		Time:        time.Now(),
+	})
+	if err == nil {
+		log.WithFields(log.Fields{"service": service.SigningName, "region_set": p.RegionSet, "algorithm": "sigv4a"}).Debug("signed request")
+	}
+	return err
 }
 
 func (p *ProxyClient) sign(req *http.Request, service *endpoints.ResolvedEndpoint) error {
@@ -59,7 +117,13 @@ func (p *ProxyClient) sign(req *http.Request, service *endpoints.ResolvedEndpoin
 			return err
 		}
 
+		if p.SigV4A != nil {
+			return p.signV4A(req, b, service)
+		}
+
 		body = bytes.NewReader(b)
+	} else if p.SigV4A != nil {
+		return p.signV4A(req, []byte{}, service)
 	}
 
 	// S3 service should not have any escaping applied.
@@ -178,7 +242,8 @@ func (p *ProxyClient) Do(req *http.Request) (*http.Response, error) {
 	if p.SigningHostOverride != "" {
 		proxyReq.Host = p.SigningHostOverride
 	}
-	if p.SigningNameOverride != "" && p.RegionOverride != "" {
+	// SigV4A signs for a region set, not for one Region: --name alone is enough.
+	if p.SigningNameOverride != "" && (p.RegionOverride != "" || p.SigV4A != nil) {
 		service = &endpoints.ResolvedEndpoint{URL: fmt.Sprintf("%s://%s", proxyURL.Scheme, proxyURL.Host), SigningMethod: "v4", SigningRegion: p.RegionOverride, SigningName: p.SigningNameOverride}
 	} else {
 		service = determineAWSServiceFromHost(req.Host)

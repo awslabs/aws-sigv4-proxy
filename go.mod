@@ -4,6 +4,7 @@ go 1.26.9
 
 require (
 	github.com/aws/aws-sdk-go v1.55.8
+	github.com/aws/smithy-go/aws-http-auth v1.2.2
 	github.com/sirupsen/logrus v1.9.4
 	github.com/stretchr/testify v1.11.1
 	gopkg.in/alecthomas/kingpin.v2 v2.2.6
