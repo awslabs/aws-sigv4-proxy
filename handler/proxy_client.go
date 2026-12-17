@@ -64,24 +64,24 @@ func (p *ProxyClient) sign(req *http.Request, service *endpoints.ResolvedEndpoin
 
 	// S3 service should not have any escaping applied.
 	// https://github.com/aws/aws-sdk-go/blob/main/aws/signer/v4/v4.go#L467-L470
+	// p.Signer is shared by every request the proxy handles, so take a per-request
+	// copy instead of toggling DisableURIPathEscaping on it.
+	signer := p.Signer
 	if service.SigningName == "s3" || service.SigningName == "s3-object-lambda" {
-		p.Signer.DisableURIPathEscaping = true
+		s3Signer := *p.Signer
+		s3Signer.DisableURIPathEscaping = true
+		signer = &s3Signer
 
 		req.URL.RawPath = rest.EscapePath(req.URL.Path, false)
-		
-		// Enable URI escaping for subsequent calls.
-		defer func() {
-			p.Signer.DisableURIPathEscaping = false
-		}()
 	}
 
 	var err error
 	switch service.SigningMethod {
 	case "v4", "s3v4":
-		_, err = p.Signer.Sign(req, body, service.SigningName, service.SigningRegion, time.Now())
+		_, err = signer.Sign(req, body, service.SigningName, service.SigningRegion, time.Now())
 		break
 	case "s3":
-		_, err = p.Signer.Presign(req, body, service.SigningName, service.SigningRegion, time.Duration(time.Hour), time.Now())
+		_, err = signer.Presign(req, body, service.SigningName, service.SigningRegion, time.Duration(time.Hour), time.Now())
 		break
 	default:
 		err = fmt.Errorf("unable to sign with specified signing method %s for service %s", service.SigningMethod, service.SigningName)

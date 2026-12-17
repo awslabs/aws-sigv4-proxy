@@ -21,12 +21,16 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/aws/endpoints"
 	v4 "github.com/aws/aws-sdk-go/aws/signer/v4"
+	"github.com/aws/aws-sdk-go/private/protocol/rest"
 )
 
 type mockHTTPClient struct {
@@ -579,4 +583,60 @@ func verifyRequest(received *http.Request, expected *http.Request) bool {
 	}
 
 	return received.Host == expected.Host
+}
+
+var (
+	s3Endpoint = &endpoints.ResolvedEndpoint{SigningName: "s3", SigningRegion: "us-east-1", SigningMethod: "s3v4"}
+	esEndpoint = &endpoints.ResolvedEndpoint{SigningName: "es", SigningRegion: "us-east-1", SigningMethod: "v4"}
+)
+
+func newSignTestRequest(t *testing.T, path string) *http.Request {
+	req, err := http.NewRequest("GET", "https://example.amazonaws.com"+path, nil)
+	assert.NoError(t, err)
+	return req
+}
+
+// The proxy shares one ProxyClient (and one *v4.Signer) between all requests,
+// so signing S3 and non-S3 requests at the same time must not touch shared
+// signer state. Run with -race to catch regressions.
+func TestProxyClient_SignConcurrentS3AndNonS3(t *testing.T) {
+	p := &ProxyClient{
+		Signer: v4.NewSigner(credentials.NewStaticCredentials("AKID", "SECRET", "")),
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			assert.NoError(t, p.sign(newSignTestRequest(t, "/bucket/2026-01-01T00:00:00.json"), s3Endpoint))
+		}()
+		go func() {
+			defer wg.Done()
+			assert.NoError(t, p.sign(newSignTestRequest(t, "/index/_doc/a:b"), esEndpoint))
+		}()
+	}
+	wg.Wait()
+
+	assert.False(t, p.Signer.DisableURIPathEscaping, "shared signer must not be modified")
+}
+
+func TestProxyClient_SignS3PathIsNotEscapedTwice(t *testing.T) {
+	creds := credentials.NewStaticCredentials("AKID", "SECRET", "")
+	p := &ProxyClient{Signer: v4.NewSigner(creds)}
+
+	req := newSignTestRequest(t, "/bucket/2026-01-01T00:00:00.json")
+	assert.NoError(t, p.sign(req, s3Endpoint))
+	assert.False(t, p.Signer.DisableURIPathEscaping)
+
+	signedAt, err := time.Parse("20060102T150405Z", req.Header.Get("X-Amz-Date"))
+	assert.NoError(t, err)
+
+	expected := newSignTestRequest(t, "/bucket/2026-01-01T00:00:00.json")
+	expected.URL.RawPath = rest.EscapePath(expected.URL.Path, false)
+	s3Signer := v4.NewSigner(creds, func(s *v4.Signer) { s.DisableURIPathEscaping = true })
+	_, err = s3Signer.Sign(expected, nil, "s3", "us-east-1", signedAt)
+	assert.NoError(t, err)
+
+	assert.Equal(t, expected.Header.Get("Authorization"), req.Header.Get("Authorization"))
 }
