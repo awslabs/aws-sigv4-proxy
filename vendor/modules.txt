@@ -49,6 +49,12 @@ github.com/aws/aws-sdk-go/service/sso/ssoiface
 github.com/aws/aws-sdk-go/service/ssooidc
 github.com/aws/aws-sdk-go/service/sts
 github.com/aws/aws-sdk-go/service/sts/stsiface
+# github.com/aws/smithy-go/aws-http-auth v1.2.2
+## explicit; go 1.24
+github.com/aws/smithy-go/aws-http-auth/credentials
+github.com/aws/smithy-go/aws-http-auth/internal/v4
+github.com/aws/smithy-go/aws-http-auth/sigv4a
+github.com/aws/smithy-go/aws-http-auth/v4
 # github.com/davecgh/go-spew v1.1.1
 ## explicit
 github.com/davecgh/go-spew/spew
