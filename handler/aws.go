@@ -37,6 +37,8 @@ func init() {
 		}
 	}
 
+	addRegionalEndpoints()
+
 	// Add api gateway endpoints
 	for region := range endpoints.AwsPartition().Regions() {
 		host := fmt.Sprintf("execute-api.%s.amazonaws.com", region)
@@ -59,6 +61,27 @@ func init() {
 
 		hostApsws := fmt.Sprintf("aps-workspaces.%s.amazonaws.com", region)
 		services[hostApsws] = endpoints.ResolvedEndpoint{URL: fmt.Sprintf("https://%s", hostApsws), SigningMethod: "v4", SigningRegion: region, SigningName: "aps", PartitionID: "aws"}
+	}
+}
+
+// addRegionalEndpoints registers the regional hosts of services whose default
+// endpoint resolves to a global host (sts.amazonaws.com, s3.amazonaws.com for
+// us-east-1) or to a different signing region. The global hosts stay registered.
+func addRegionalEndpoints() {
+	regionalOptions := func(o *endpoints.Options) {
+		o.STSRegionalEndpoint = endpoints.RegionalSTSEndpoint
+		o.S3UsEast1RegionalEndpoint = endpoints.RegionalS3UsEast1Endpoint
+	}
+	for _, partition := range endpoints.DefaultPartitions() {
+		for _, service := range partition.Services() {
+			for _, endpoint := range service.Endpoints() {
+				resolvedEndpoint, err := endpoint.ResolveEndpoint(regionalOptions)
+				if err != nil {
+					continue
+				}
+				services[strings.TrimPrefix(resolvedEndpoint.URL, "https://")] = resolvedEndpoint
+			}
+		}
 	}
 }
 
