@@ -162,7 +162,9 @@ func (p *ProxyClient) Do(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 
-	proxyReq, err := http.NewRequest(req.Method, proxyURL.String(), bytes.NewReader(proxyReqBody))
+	// The upstream request is cancelled when the client goes away, which ends
+	// long-running streams instead of reading them to the end.
+	proxyReq, err := http.NewRequestWithContext(req.Context(), req.Method, proxyURL.String(), bytes.NewReader(proxyReqBody))
 	if err != nil {
 		return nil, err
 	}
