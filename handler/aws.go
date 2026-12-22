@@ -85,11 +85,21 @@ func addRegionalEndpoints() {
 	}
 }
 
+// determineAWSServiceFromHost returns the endpoint registered for host, or for its
+// longest registered parent domain (e.g. mybucket.s3.us-west-2.amazonaws.com
+// matches s3.us-west-2.amazonaws.com).
 func determineAWSServiceFromHost(host string) *endpoints.ResolvedEndpoint {
-	for endpoint, service := range services {
-		if host == endpoint || (endpoint != "" && strings.HasSuffix(host, "."+endpoint)) {
+	var service endpoints.ResolvedEndpoint
+	var ok bool
+	for host != "" {
+		if service, ok = services[host]; ok {
 			return &service
 		}
+		_, parent, found := strings.Cut(host, ".")
+		if !found {
+			break
+		}
+		host = parent
 	}
 	return nil
 }
