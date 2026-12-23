@@ -35,6 +35,9 @@ type Client interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
+// now returns the signing time. Tests replace it to get deterministic signatures.
+var now = time.Now
+
 // ProxyClient implements the Client interface
 type ProxyClient struct {
 	Signer                  *v4.Signer
@@ -78,10 +81,10 @@ func (p *ProxyClient) sign(req *http.Request, service *endpoints.ResolvedEndpoin
 	var err error
 	switch service.SigningMethod {
 	case "v4", "s3v4":
-		_, err = signer.Sign(req, body, service.SigningName, service.SigningRegion, time.Now())
+		_, err = signer.Sign(req, body, service.SigningName, service.SigningRegion, now())
 		break
 	case "s3":
-		_, err = signer.Presign(req, body, service.SigningName, service.SigningRegion, time.Duration(time.Hour), time.Now())
+		_, err = signer.Presign(req, body, service.SigningName, service.SigningRegion, time.Duration(time.Hour), now())
 		break
 	default:
 		err = fmt.Errorf("unable to sign with specified signing method %s for service %s", service.SigningMethod, service.SigningName)
